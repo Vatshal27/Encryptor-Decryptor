@@ -58,33 +58,16 @@ def derive_key(password: str) -> bytes:
 
 
 def cleanup_old_files():
-    """Clean up old files to prevent storage bloat"""
-    import time
-    current_time = time.time()
-    
-    for folder in [UPLOAD_FOLDER, OUTPUT_FOLDER]:
-        try:
-            for filename in os.listdir(folder):
-                # Skip .gitkeep files
-                if filename == '.gitkeep':
-                    continue
-                    
-                file_path = os.path.join(folder, filename)
-                # Remove files older than 1 hour
-                if os.path.getctime(file_path) < current_time - 3600:
-                    try:
-                        os.remove(file_path)
-                    except OSError:
-                        pass
-        except OSError:
-            # Directory doesn't exist or can't be accessed
-            pass
+    """Clean up old files to prevent storage bloat - DISABLED for Railway compatibility"""
+    # File cleanup disabled for Railway deployment
+    # Railway has ephemeral storage, so we keep files longer
+    pass
 
 
 @app.route("/")
 def index():
     """Main page"""
-    cleanup_old_files()  # Clean up old files on each visit
+    cleanup_old_files()  # File cleanup disabled for Railway compatibility
     return render_template("index.html", result=None)
 
 
@@ -103,6 +86,8 @@ def process():
 
     # Debug: Print file information
     print(f"📁 Uploading file: {file.filename}")
+    print(f"📁 Original filename: {file.filename}")
+    print(f"📁 Secure filename: {secure_filename(file.filename)}")
     
     # Validate file type
     if not allowed_file(file.filename):
@@ -122,13 +107,24 @@ def process():
         flash("❌ Invalid action specified.")
         return redirect(url_for('index'))
 
-    # Secure filename and save uploaded file
-    filename = secure_filename(file.filename)
-    if not filename:
+    # Handle filename safely while preserving format
+    original_filename = file.filename
+    print(f"📁 Original filename: {original_filename}")
+    
+    # Create a safe filename for internal use, but preserve original for output
+    safe_filename = secure_filename(original_filename)
+    if not safe_filename:
         flash("❌ Invalid filename. Please rename your file and try again.")
         return redirect(url_for('index'))
-
-    upload_path = os.path.join(app.config["UPLOAD_FOLDER"], filename)
+    
+    # Generate unique internal filename to avoid conflicts
+    import time
+    timestamp = str(int(time.time()))
+    name, ext = os.path.splitext(safe_filename)
+    internal_filename = f"{name}_{timestamp}{ext}"
+    
+    upload_path = os.path.join(app.config["UPLOAD_FOLDER"], internal_filename)
+    print(f"📁 Internal filename: {internal_filename}")
     
     try:
         file.save(upload_path)
@@ -153,10 +149,12 @@ def process():
             # Combine nonce + tag + ciphertext
             encrypted_data = cipher.nonce + tag + ciphertext
             
-            # Save encrypted file
-            output_filename = filename + ".enc"
+            # Save encrypted file - use original filename
+            output_filename = safe_filename + ".enc"
             output_path = os.path.join(app.config["OUTPUT_FOLDER"], output_filename)
-            print(f"🔒 Encrypting '{filename}' -> '{output_filename}'")
+            print(f"🔒 Encrypting '{original_filename}' -> '{output_filename}'")
+            print(f"🔒 Original file size: {len(data)} bytes")
+            print(f"🔒 Encrypted file will be saved as: {output_filename}")
             
             with open(output_path, "wb") as f:
                 f.write(encrypted_data)
@@ -209,17 +207,35 @@ def process():
                 return redirect(url_for('index'))
             
             # Determine output filename (remove .enc extension)
-            if filename.endswith('.enc'):
-                output_filename = filename[:-4]  # Remove .enc extension
-                print(f"🔓 Decrypting '{filename}' -> '{output_filename}'")
+            if safe_filename.endswith('.enc'):
+                # Remove .enc extension to restore original filename
+                base_filename = safe_filename[:-4]  # Remove .enc extension
+                output_filename = base_filename
+                print(f"🔓 Decrypting '{original_filename}' -> '{output_filename}' (restoring original format)")
             else:
-                output_filename = filename + ".decrypted"
-                print(f"🔓 Decrypting '{filename}' -> '{output_filename}'")
+                output_filename = safe_filename + ".decrypted"
+                print(f"🔓 Decrypting '{original_filename}' -> '{output_filename}'")
             
             # Save decrypted file
             output_path = os.path.join(app.config["OUTPUT_FOLDER"], output_filename)
+            print(f"🔓 Decrypted file size: {len(decrypted_data)} bytes")
+            print(f"🔓 Saving decrypted file as: {output_filename}")
+            print(f"🔓 Full path: {output_path}")
+            
+            # File integrity check
+            print(f"🔓 First 20 bytes of decrypted data: {decrypted_data[:20]}")
+            print(f"🔓 Last 20 bytes of decrypted data: {decrypted_data[-20:]}")
+            
             with open(output_path, "wb") as f:
                 f.write(decrypted_data)
+            
+            print(f"🔓 File saved successfully: {output_filename}")
+            
+            # Verify the saved file
+            with open(output_path, "rb") as f:
+                saved_data = f.read()
+            print(f"🔓 Saved file size: {len(saved_data)} bytes")
+            print(f"🔓 Data integrity check: {decrypted_data == saved_data}")
             
             # Clean up uploaded file
             os.remove(upload_path)
@@ -244,20 +260,27 @@ def process():
 @app.route("/download/<filename>")
 def download(filename):
     """Download processed files"""
-    filename = secure_filename(filename)  # Security check
-    file_path = os.path.join(app.config["OUTPUT_FOLDER"], filename)
+    print(f"📥 Download requested for: {filename}")
+    
+    # Security check - but preserve the filename format
+    safe_filename = secure_filename(filename)
+    file_path = os.path.join(app.config["OUTPUT_FOLDER"], safe_filename)
+    
+    print(f"📥 Looking for file at: {file_path}")
     
     # Check if file exists
     if not os.path.exists(file_path):
+        print(f"❌ File not found: {file_path}")
         flash("❌ File not found. It may have been automatically cleaned up.")
         return redirect(url_for('index'))
     
     try:
+        print(f"📥 Sending file: {safe_filename}")
         return send_from_directory(
             app.config["OUTPUT_FOLDER"], 
-            filename, 
+            safe_filename, 
             as_attachment=True,
-            download_name=filename
+            download_name=filename  # Use original filename for download
         )
     except Exception as e:
         flash(f"❌ Download error: {str(e)}")
